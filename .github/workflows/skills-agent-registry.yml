@@ -1,0 +1,157 @@
+name: Package and Register Skills to Agent Registry
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'skills/**'
+      - 'scripts/package_skills.py'
+  workflow_dispatch:
+    inputs:
+      gcp_project_id:
+        description: 'Target GCP project ID (defaults to PROD_PROJECT_ID repository variable)'
+        required: false
+        type: string
+        default: ''
+      location:
+        description: 'Google Cloud Agent Registry location'
+        required: false
+        type: string
+        default: 'us-central1'
+      dry_run:
+        description: 'Package and verify skills and print gcloud registration commands without calling live GCP APIs'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-and-register-skills:
+    name: Package & Register Agent Skills
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Package and verify deterministic skill archives
+        run: |
+          uv run python scripts/package_skills.py \
+            --skills-dir skills \
+            --output-dir dist/skills \
+            --verify
+
+      - name: Upload packaged skills artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-agent-skills-${{ github.sha }}
+          path: dist/skills
+          retention-days: 30
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        if: ${{ inputs.dry_run != true }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK (GA)
+        if: ${{ inputs.dry_run != true }}
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Idempotently register skills in Google Cloud Agent Registry
+        env:
+          INPUT_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          VAR_PROD_PROJECT_ID: ${{ vars.PROD_PROJECT_ID }}
+          INPUT_LOCATION: ${{ inputs.location }}
+          VAR_REGION: ${{ vars.REGION }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          PROJECT_ID="${INPUT_PROJECT_ID:-${VAR_PROD_PROJECT_ID:-}}"
+          LOCATION="${INPUT_LOCATION:-${VAR_REGION:-us-central1}}"
+          REV_ID="rev-${COMMIT_SHA:0:12}"
+
+          if [[ "$DRY_RUN" != "true" && -z "$PROJECT_ID" ]]; then
+            echo "::error::Target GCP project ID is required (set gcp_project_id input or PROD_PROJECT_ID repo variable)."
+            exit 1
+          fi
+          PROJECT_ID="${PROJECT_ID:-example-gcp-project}"
+
+          if [[ ! "$REV_ID" =~ ^rev-[0-9a-f]{12}$ ]]; then
+            echo "::error::Unexpected revision ID format: $REV_ID"
+            exit 1
+          fi
+
+          uv run python - << 'PYEOF' | while IFS=$'\t' read -r SKILL_ID DISPLAY_NAME DESCRIPTION ZIP_PATH SHA256; do
+          import json, pathlib
+          manifest = json.loads(pathlib.Path("dist/skills/manifest.json").read_text(encoding="utf-8"))
+          for item in manifest["skills"]:
+              desc_single_line = " ".join(str(item["description"]).split())
+              print("\t".join([
+                  str(item["skill_id"]),
+                  str(item["display_name"]),
+                  desc_single_line,
+                  str(item["zip_path"]),
+                  str(item["sha256"]),
+              ]))
+          PYEOF
+            REV_FULL_NAME="projects/${PROJECT_ID}/locations/${LOCATION}/skills/${SKILL_ID}/revisions/${REV_ID}"
+            echo "=== Processing skill: ${SKILL_ID} (rev=${REV_ID}, sha256=${SHA256}) ==="
+
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "[DRY RUN] Would check: gcloud agent-registry skills describe \"$SKILL_ID\" --project=\"$PROJECT_ID\" --location=\"$LOCATION\""
+              echo "[DRY RUN] If existing -> gcloud agent-registry skills revisions create \"$REV_ID\" --skill=\"$SKILL_ID\" --project=\"$PROJECT_ID\" --location=\"$LOCATION\" --payload=\"$ZIP_PATH\""
+              echo "[DRY RUN]              -> gcloud agent-registry skills update \"$SKILL_ID\" --project=\"$PROJECT_ID\" --location=\"$LOCATION\" --display-name=\"$DISPLAY_NAME\" --description=\"$DESCRIPTION\" --default-revision=\"$REV_FULL_NAME\""
+              echo "[DRY RUN] If new      -> gcloud agent-registry skills create \"$SKILL_ID\" --project=\"$PROJECT_ID\" --location=\"$LOCATION\" --display-name=\"$DISPLAY_NAME\" --description=\"$DESCRIPTION\" --initial-revision-name=\"$REV_FULL_NAME\" --payload=\"$ZIP_PATH\""
+              continue
+            fi
+
+            if gcloud agent-registry skills describe "$SKILL_ID" \
+              --project="$PROJECT_ID" \
+              --location="$LOCATION" >/dev/null 2>&1; then
+              echo "Skill ${SKILL_ID} already exists; creating revision ${REV_ID} and updating default revision."
+              gcloud agent-registry skills revisions create "$REV_ID" \
+                --skill="$SKILL_ID" \
+                --project="$PROJECT_ID" \
+                --location="$LOCATION" \
+                --payload="$ZIP_PATH"
+              gcloud agent-registry skills update "$SKILL_ID" \
+                --project="$PROJECT_ID" \
+                --location="$LOCATION" \
+                --display-name="$DISPLAY_NAME" \
+                --description="$DESCRIPTION" \
+                --default-revision="$REV_FULL_NAME"
+            else
+              echo "Creating new skill ${SKILL_ID} with initial revision ${REV_FULL_NAME}."
+              gcloud agent-registry skills create "$SKILL_ID" \
+                --project="$PROJECT_ID" \
+                --location="$LOCATION" \
+                --display-name="$DISPLAY_NAME" \
+                --description="$DESCRIPTION" \
+                --initial-revision-name="$REV_FULL_NAME" \
+                --payload="$ZIP_PATH"
+            fi
+          done

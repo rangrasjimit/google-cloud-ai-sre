@@ -1,0 +1,157 @@
+name: Register Agent onto Gemini Enterprise (Manual On-Demand)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gcp_project_id:
+        description: 'Target GCP project ID hosting Gemini Enterprise and Vertex AI Agent Engine'
+        required: true
+        type: string
+      agent_runtime_id:
+        description: 'Canonical Vertex AI Agent Engine resource name (projects/<project-id-or-number>/locations/<region>/reasoningEngines/<id>)'
+        required: true
+        type: string
+      gemini_enterprise_app_id:
+        description: 'Target Gemini Enterprise (Discovery Engine) App ID'
+        required: true
+        type: string
+      display_name:
+        description: 'Agent display name shown in Gemini Enterprise'
+        required: false
+        type: string
+        default: 'Google Cloud AI SRE Agent'
+      description:
+        description: 'Human-readable description of the agent'
+        required: false
+        type: string
+        default: 'Production ADK AI SRE agent troubleshooting Cloud Run, GKE, and GCE architectures'
+      tool_description:
+        description: 'Routing description used by Gemini Enterprise to invoke the agent'
+        required: false
+        type: string
+        default: 'Troubleshoots Google Cloud Cloud Run, GKE, and GCE applications using runtime skills and MCP servers'
+      registration_type:
+        description: 'Gemini Enterprise registration protocol mode'
+        required: true
+        type: choice
+        default: 'adk'
+        options:
+          - adk
+          - a2a
+      agent_card_url:
+        description: 'Public or internal HTTPS Agent Card URL (required only when registration_type is a2a)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Validate inputs and print the publish command without calling live GCP APIs'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  register-gemini-enterprise:
+    name: One-Time Gemini Enterprise Registration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Validate registration inputs
+        env:
+          GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          AGENT_RUNTIME_ID: ${{ inputs.agent_runtime_id }}
+          GEMINI_ENTERPRISE_APP_ID: ${{ inputs.gemini_enterprise_app_id }}
+          REGISTRATION_TYPE: ${{ inputs.registration_type }}
+          AGENT_CARD_URL: ${{ inputs.agent_card_url }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$GCP_PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+            echo "::error::Invalid gcp_project_id format: '$GCP_PROJECT_ID'"
+            exit 1
+          fi
+
+          if [[ ! "$AGENT_RUNTIME_ID" =~ ^projects/([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)/locations/[a-z0-9-]+/reasoningEngines/[0-9]+$ ]]; then
+            echo "::error::Invalid agent_runtime_id format: expected projects/<project-id-or-number>/locations/<region>/reasoningEngines/<id>"
+            exit 1
+          fi
+
+          if [[ ! "$GEMINI_ENTERPRISE_APP_ID" =~ ^[a-zA-Z0-9._:/-]+$ ]]; then
+            echo "::error::Invalid gemini_enterprise_app_id format: '$GEMINI_ENTERPRISE_APP_ID'"
+            exit 1
+          fi
+
+          if [[ "$REGISTRATION_TYPE" != "adk" && "$REGISTRATION_TYPE" != "a2a" ]]; then
+            echo "::error::registration_type must be 'adk' or 'a2a'"
+            exit 1
+          fi
+
+          if [[ "$REGISTRATION_TYPE" == "a2a" ]]; then
+            if [[ -z "$AGENT_CARD_URL" || ! "$AGENT_CARD_URL" =~ ^https:// ]]; then
+              echo "::error::agent_card_url (starting with https://) is required when registration_type is 'a2a'"
+              exit 1
+            fi
+          fi
+
+          echo "Validated inputs successfully for registration_type=${REGISTRATION_TYPE}."
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        if: ${{ inputs.dry_run != true }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Register agent onto Gemini Enterprise via google-agents-cli
+        env:
+          GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          AGENT_RUNTIME_ID: ${{ inputs.agent_runtime_id }}
+          GEMINI_ENTERPRISE_APP_ID: ${{ inputs.gemini_enterprise_app_id }}
+          DISPLAY_NAME: ${{ inputs.display_name }}
+          DESCRIPTION: ${{ inputs.description }}
+          TOOL_DESCRIPTION: ${{ inputs.tool_description }}
+          REGISTRATION_TYPE: ${{ inputs.registration_type }}
+          AGENT_CARD_URL: ${{ inputs.agent_card_url }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+
+          PUBLISH_ARGS=(
+            publish
+            gemini-enterprise
+            --registration-type "$REGISTRATION_TYPE"
+            --agent-runtime-id "$AGENT_RUNTIME_ID"
+            --gemini-enterprise-app-id "$GEMINI_ENTERPRISE_APP_ID"
+            --display-name "$DISPLAY_NAME"
+            --description "$DESCRIPTION"
+            --tool-description "$TOOL_DESCRIPTION"
+            --project-id "$GCP_PROJECT_ID"
+          )
+
+          if [[ "$REGISTRATION_TYPE" == "a2a" && -n "$AGENT_CARD_URL" ]]; then
+            PUBLISH_ARGS+=(--agent-card-url "$AGENT_CARD_URL")
+          fi
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            printf '[DRY RUN] uvx google-agents-cli@1.4.1'
+            printf ' %q' "${PUBLISH_ARGS[@]}"
+            printf '\n'
+            exit 0
+          fi
+
+          uvx google-agents-cli@1.4.1 "${PUBLISH_ARGS[@]}"
