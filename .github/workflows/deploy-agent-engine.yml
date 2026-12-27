@@ -1,0 +1,211 @@
+name: CI, Evaluation, and Deploy to Vertex AI Agent Engine
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    paths:
+      - 'app/**'
+      - 'skills/**'
+      - 'tests/**'
+      - 'deployment/**'
+      - 'Dockerfile'
+      - 'pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: 'Target deployment environment (staging deploys only staging; production deploys staging then production)'
+        required: true
+        type: choice
+        default: 'staging'
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-and-eval:
+    name: Lint, Typecheck, Tests, Golden Evals & Terraform Validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Run Ruff lint checks
+        run: uv run ruff check app scripts tests
+
+      - name: Run strict Mypy static type checks
+        run: uv run mypy --strict app scripts
+
+      - name: Run unit and integration test suites
+        run: uv run pytest tests/unit tests/integration -v
+
+      - name: Run automated golden evaluation regression suite
+        run: uv run python -m tests.eval.run_eval_suite
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Validate Terraform formatting
+        run: terraform fmt -check -recursive deployment/terraform
+
+      - name: Validate Terraform configuration (single-project)
+        working-directory: deployment/terraform/single-project
+        run: |
+          terraform init -backend=false -no-color
+          terraform validate -no-color
+
+      - name: Validate Terraform configuration (cicd)
+        working-directory: deployment/terraform/cicd
+        run: |
+          terraform init -backend=false -no-color
+          terraform validate -no-color
+
+  deploy-staging:
+    name: Deploy to Vertex AI Agent Engine (Staging)
+    needs: test-and-eval
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy agent to Staging Vertex AI Agent Engine
+        env:
+          STAGING_PROJECT_ID: ${{ vars.STAGING_PROJECT_ID }}
+          REGION: ${{ vars.REGION || 'us-central1' }}
+          APP_SERVICE_ACCOUNT_STAGING: ${{ vars.APP_SERVICE_ACCOUNT_STAGING }}
+          LOGS_BUCKET_NAME_STAGING: ${{ vars.LOGS_BUCKET_NAME_STAGING }}
+          AGENT_SECRETS_MAP: ${{ vars.AGENT_SECRETS_MAP }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          DEPLOY_ARGS=(
+            deploy
+            --project "$STAGING_PROJECT_ID"
+            --region "$REGION"
+            --deployment-target agent_runtime
+            --service-account "$APP_SERVICE_ACCOUNT_STAGING"
+            --no-confirm-project
+            --update-env-vars "OTEL_RESOURCE_ATTRIBUTES=service.version=${COMMIT_SHA},LOGS_BUCKET_NAME=${LOGS_BUCKET_NAME_STAGING},SRE_READ_ONLY_MODE=true,SRE_SECRET_MANAGER_ENABLED=true"
+          )
+          if [[ -n "${AGENT_SECRETS_MAP:-}" ]]; then
+            DEPLOY_ARGS+=(--secrets "$AGENT_SECRETS_MAP")
+          fi
+          uvx google-agents-cli@1.4.1 "${DEPLOY_ARGS[@]}"
+
+      - name: Upload staging deployment metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-metadata-staging-${{ github.sha }}
+          path: deployment_metadata.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  deploy-production:
+    name: Deploy to Vertex AI Agent Engine (Production)
+    needs: deploy-staging
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target_env == 'production')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy agent to Production Vertex AI Agent Engine
+        env:
+          PROD_PROJECT_ID: ${{ vars.PROD_PROJECT_ID }}
+          REGION: ${{ vars.REGION || 'us-central1' }}
+          APP_SERVICE_ACCOUNT_PROD: ${{ vars.APP_SERVICE_ACCOUNT_PROD }}
+          LOGS_BUCKET_NAME_PROD: ${{ vars.LOGS_BUCKET_NAME_PROD }}
+          AGENT_SECRETS_MAP: ${{ vars.AGENT_SECRETS_MAP_PROD || vars.AGENT_SECRETS_MAP }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          DEPLOY_ARGS=(
+            deploy
+            --project "$PROD_PROJECT_ID"
+            --region "$REGION"
+            --deployment-target agent_runtime
+            --service-account "$APP_SERVICE_ACCOUNT_PROD"
+            --no-confirm-project
+            --update-env-vars "OTEL_RESOURCE_ATTRIBUTES=service.version=${COMMIT_SHA},LOGS_BUCKET_NAME=${LOGS_BUCKET_NAME_PROD},SRE_READ_ONLY_MODE=true,SRE_SECRET_MANAGER_ENABLED=true"
+          )
+          if [[ -n "${AGENT_SECRETS_MAP:-}" ]]; then
+            DEPLOY_ARGS+=(--secrets "$AGENT_SECRETS_MAP")
+          fi
+          uvx google-agents-cli@1.4.1 "${DEPLOY_ARGS[@]}"
+
+      - name: Upload production deployment metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-metadata-production-${{ github.sha }}
+          path: deployment_metadata.json
+          if-no-files-found: warn
+          retention-days: 90
