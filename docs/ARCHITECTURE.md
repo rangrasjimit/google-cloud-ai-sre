@@ -210,11 +210,33 @@ Each troubleshooting domain is authored as a self-contained directory under `ski
 
 ## 8. Infrastructure as Code & CI/CD Governance
 
-- **Terraform (`deployment/terraform/{single-project,cicd,shared}/`)**: Strictly Terraform v1.3.3+ compatible (`required_version = ">= 1.0.0"`), provisioning `google_vertex_ai_reasoning_engine`, 22 required GCP APIs, least-privilege `app_sa` + Vertex AI service agent bindings, `cicd_runner_sa` (with `roles/agentregistry.editor` and `roles/discoveryengine.editor`), GitHub OIDC Workload Identity Federation (`wif.tf`), Secret Manager containers (`secrets.tf`), and GCS/BigQuery telemetry views (`telemetry.tf`).
-- **GitHub Actions (`.github/workflows/`)**:
-  1. `skills-agent-registry.yml`: Packages deterministic skill ZIPs (`scripts/package_skills.py --verify`) and idempotently publishes revisions via GA `gcloud agent-registry skills`.
-  2. `deploy-agent-engine.yml`: Enforces `ruff`, `mypy --strict`, `pytest`, 12-scenario golden eval suite, and `terraform fmt`/`validate`, then deploys Staging → Production via `uvx google-agents-cli@1.4.1 deploy --deployment-target agent_runtime`.
-  3. `register-gemini-enterprise.yml`: Strictly manual `workflow_dispatch`-only one-time registration pipeline using `uvx google-agents-cli@1.4.1 publish gemini-enterprise`.
+### Deployment Topology Diagrams (Official GCP Icons)
+
+#### Single-Project Topology (`deployment/terraform/single-project/`)
+
+![Google Cloud AI SRE Agent — Single-Project Deployment Architecture](diagrams/deployment_single_project.png)
+
+#### 3-Project Enterprise Topology (`deployment/terraform/cicd/`)
+
+![Google Cloud AI SRE Agent — 3-Project Enterprise Deployment Architecture](diagrams/deployment_enterprise_cicd.png)
+
+### Terraform Topologies (`deployment/terraform/{single-project,cicd,shared}/`)
+Strictly Terraform v1.3.3+ compatible (`required_version = ">= 1.0.0"`), provisioning `google_vertex_ai_reasoning_engine`, least-privilege read-only SRE `app_sa` + Vertex AI service agent bindings, Secret Manager empty containers (`secrets.tf`), and privacy-by-default GCS/BigQuery telemetry views (`telemetry.tf`) across two topologies:
+
+1. **Single-Project Topology (`deployment/terraform/single-project/`)**:
+   - **Default (`enable_github_cicd = false`, `manage_github_actions_config = false`)**: Enables 22 baseline GCP APIs, Vertex AI Agent Engine, `app_sa`, Secret Manager container, and GCS/BigQuery telemetry without requiring GitHub WIF or a `GITHUB_TOKEN`.
+   - **Opt-In WIF (`enable_github_cicd = true`)**: Conditionally enables 3 additional CI/CD APIs (`iamcredentials.googleapis.com`, `sts.googleapis.com`, `artifactregistry.googleapis.com`), creates `cicd_runner_sa` (`${var.project_name}-cb`) with 7 least-privilege roles (`roles/aiplatform.user`, `roles/iam.serviceAccountUser`, `roles/storage.objectAdmin`, `roles/artifactregistry.writer`, `roles/cloudbuild.builds.builder`, `roles/agentregistry.editor`, `roles/discoveryengine.editor`), provisions a GitHub OIDC Workload Identity Pool & Provider (`wif.tf`) restricted strictly to `attribute.repository == '${var.repository_owner}/${var.repository_name}'`, and exports all 8 required GitHub Actions values via `terraform output` (`GCP_PROJECT_NUMBER`, `WIF_POOL_ID`, `WIF_PROVIDER_ID`, `GCP_SERVICE_ACCOUNT`, `PROD_PROJECT_ID`, `APP_SERVICE_ACCOUNT_PROD`, `LOGS_BUCKET_NAME_PROD`, `REGION`).
+   - **Opt-In Automated GitHub Bootstrap (`manage_github_actions_config = true` + `GITHUB_TOKEN`)**: Uses `github.tf` to write the 3 Secrets, 5 Variables, `production` GitHub Environment, and `main` branch deployment policy (`production_main_branch`), intentionally omitting `STAGING_PROJECT_ID` so the shared workflows run in single-project mode.
+2. **3-Project Enterprise Topology (`deployment/terraform/cicd/`)**:
+   - Enforces strict project-level blast-radius separation across `cicd_runner_project_id` (WIF Pool/Provider, `cicd_runner_sa`, Cloud Build, Artifact Registry), `staging_project_id` (pre-production runtime, `app_sa["staging"]`, telemetry), and `prod_project_id` (production runtime, `app_sa["prod"]`, telemetry, Agent Registry, Gemini Enterprise).
+   - `github.tf` configures both `staging` and `production` GitHub Environments plus both `STAGING_PROJECT_ID` and `PROD_PROJECT_ID`.
+
+### Mode-Aware GitHub Actions Workflows (`.github/workflows/` — Zero Duplicate YAML)
+The three shared workflows adapt automatically across Single-Project, 3-Project Enterprise, and Unbootstrapped/Fork repositories based on GitHub repository variables (`GCP_PROJECT_NUMBER`, `STAGING_PROJECT_ID`, `PROD_PROJECT_ID`):
+
+1. **`skills-agent-registry.yml`**: Always packages & verifies deterministic skill ZIPs (`scripts/package_skills.py --verify`) and uploads artifacts. On `push`, skips WIF auth and live Agent Registry registration with a `::notice::` when `GCP_PROJECT_NUMBER` is unset; on manual `workflow_dispatch`, supports `dry_run=true` without WIF and fails fast on `dry_run=false` if WIF is unconfigured.
+2. **`deploy-agent-engine.yml`**: Runs `ruff`, `mypy --strict`, `pytest`, 12-scenario golden eval suite, and offline `terraform fmt`/`validate` on both `single-project` and `cicd`. Skips `deploy-staging` when `STAGING_PROJECT_ID` is unset (single-project deploys once directly to `deploy-production`), runs Staging → Production promotion in 3-project enterprise mode, and cleanly skips both deploy jobs in unbootstrapped/fork repositories when `GCP_PROJECT_NUMBER` is unset.
+3. **`register-gemini-enterprise.yml`**: Strictly manual `workflow_dispatch`-only one-time registration pipeline (with `dry_run` support) using `uvx google-agents-cli@1.4.1 publish gemini-enterprise`.
 
 ---
 

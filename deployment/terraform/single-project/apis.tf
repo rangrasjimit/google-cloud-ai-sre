@@ -37,10 +37,23 @@ locals {
     "serviceusage.googleapis.com",
     "modelarmor.googleapis.com",
   ]
+
+  cicd_services = [
+    "iamcredentials.googleapis.com",
+    "sts.googleapis.com",
+    "artifactregistry.googleapis.com",
+  ]
 }
 
 resource "google_project_service" "services" {
   for_each           = toset(local.services)
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "cicd_services" {
+  for_each           = var.enable_github_cicd ? toset(local.cicd_services) : toset([])
   project            = var.project_id
   service            = each.value
   disable_on_destroy = false

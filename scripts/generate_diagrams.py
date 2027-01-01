@@ -1,12 +1,14 @@
 """Generate publication-grade Google Cloud AI SRE architecture diagrams.
 
 Uses the Python ``diagrams`` library (Official Google Cloud Architecture Icons)
-and Graphviz ``dot`` to render two high-resolution PNG diagrams:
+and Graphviz ``dot`` to render four high-resolution PNG diagrams:
   1. ``docs/diagrams/system_architecture.png``
   2. ``docs/diagrams/multi_agent_orchestration.png``
+  3. ``docs/diagrams/deployment_single_project.png``
+  4. ``docs/diagrams/deployment_enterprise_cicd.png``
 
 Run from repository root:
-    uv run python scripts/generate_diagrams.py
+    uv run --frozen --no-sync python scripts/generate_diagrams.py
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from diagrams.gcp.security import Iam, SecretManager, SecurityCommandCenter
 from diagrams.gcp.storage import GCS, Storage
 from diagrams.onprem.ci import GithubActions
 from diagrams.onprem.client import Users
+from diagrams.onprem.iac import Terraform
+from diagrams.onprem.vcs import Github
 
 COMMON_GRAPH_ATTR: dict[str, str] = {
     "splines": "polyline",
@@ -301,6 +305,387 @@ def generate_multi_agent_orchestration(output_dir: Path) -> Path:
     return output_dir / "multi_agent_orchestration.png"
 
 
+def generate_deployment_single_project(output_dir: Path) -> Path:
+    """Render docs/diagrams/deployment_single_project.png with Official GCP Icons."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_path = output_dir / "deployment_single_project"
+
+    graph_attr = {
+        **COMMON_GRAPH_ATTR,
+        "splines": "polyline",
+        "nodesep": "0.65",
+        "ranksep": "0.98",
+        "pad": "0.45",
+    }
+
+    with Diagram(
+        "Google Cloud AI SRE Agent — Single-Project Deployment Architecture (single-project/)",
+        filename=str(base_path),
+        outformat="png",
+        show=False,
+        direction="LR",
+        graph_attr=graph_attr,
+        node_attr=COMMON_NODE_ATTR,
+        edge_attr=COMMON_EDGE_ATTR,
+    ):
+        with Cluster(
+            "1. GitHub Repository & Mode-Aware CI/CD",
+            graph_attr=_cluster_attr("#F1F3F4", "#5F6368"),
+        ):
+            tf_iac = Terraform("Terraform IaC\nsingle-project/\n(Opt-In CI/CD)")
+            gh_config = Github(
+                "GitHub Repo Config\nmanage_github_actions_config\n(github.tf or Manual Output)"
+            )
+            gh_actions = GithubActions(
+                "GitHub Actions\n3 Shared Workflows\n(Skips Staging)"
+            )
+
+        with Cluster(
+            "2. Single GCP Project (var.project_id • us-central1)",
+            graph_attr={
+                **_cluster_attr("#F8F9FA", "#4285F4", "13"),
+                "penwidth": "2.0",
+                "margin": "22",
+            },
+        ):
+            with Cluster(
+                "2A. Opt-In CI/CD Identity (enable_github_cicd = true)",
+                graph_attr=_cluster_attr("#FCE8E6", "#EA4335", "11.5"),
+            ):
+                wif = Iam("GitHub OIDC WIF\nattribute.repository ==\nowner/repo")
+                cicd_sa = Iam("cicd_runner_sa\n<name>-cb\n(7 Least-Privilege Roles)")
+
+            with Cluster(
+                "2B. Build, Skills & Registration",
+                graph_attr=_cluster_attr("#E4F7FB", "#12B5CB", "11.5"),
+            ):
+                agent_registry = ServiceCatalog("Agent Registry\n(Skill ZIPs)")
+                cloud_build = Build("Cloud Build &\nArtifact Registry")
+                gemini_ent = AIHub("Gemini Enterprise\n(Manual ADK / A2A)")
+
+            with Cluster(
+                "2C. Production Runtime & Telemetry",
+                graph_attr=_cluster_attr("#E8F0FE", "#1A73E8", "11.5"),
+            ):
+                agent_engine = VertexAI("Vertex AI Agent Engine\n(Production)")
+                app_sa = Iam("app_sa (<name>-app)\nRead-Only SRE")
+                secret_mgr = SecretManager("Secret Manager\nRuntime Config")
+                gcs_otel = GCS("GCS Bucket\nOTel Telemetry")
+                bq_otel = BigQuery("BigQuery\nOTel Views")
+
+        # Col 1 -> Col 2 -> Col 3 (GitHub Repo & Mode-Aware CI/CD)
+        tf_iac >> Edge(
+            label="Opt-in github.tf\nor tf output",
+            style="dashed",
+            color="#5F6368",
+            tailport="e",
+            headport="w",
+        ) >> gh_config
+        gh_config >> Edge(
+            label="3 Secrets + 5 Vars\nproduction Env",
+            color="#5F6368",
+            tailport="e",
+            headport="w",
+        ) >> gh_actions
+
+        # Col 3 -> Col 4 -> Col 5 (Keyless OIDC WIF Trust Boundary)
+        gh_actions >> Edge(
+            label="OIDC JWT",
+            color="#EA4335",
+            penwidth="1.8",
+            tailport="e",
+            headport="w",
+        ) >> wif
+        wif >> Edge(
+            label="Impersonate\n(Keyless)",
+            color="#EA4335",
+            penwidth="1.8",
+            tailport="e",
+            headport="w",
+        ) >> cicd_sa
+
+        # Col 5 -> Col 6 (Build, Skills & Manual Registration)
+        cicd_sa >> Edge(
+            label="Skill ZIPs\n ",
+            color="#12B5CB",
+            tailport="e",
+            headport="w",
+        ) >> agent_registry
+        cicd_sa >> Edge(
+            label="Build & Push",
+            color="#12B5CB",
+            weight="3",
+            tailport="e",
+            headport="w",
+        ) >> cloud_build
+        cicd_sa >> Edge(
+            label="Manual Reg.\n ",
+            style="dashed",
+            color="#12B5CB",
+            tailport="e",
+            headport="w",
+        ) >> gemini_ent
+
+        # Col 6 -> Col 7 (Direct Production Deployment & Registration — Skips Staging)
+        cloud_build >> Edge(
+            label="Deploy Prod\n(Skips Staging)",
+            color="#1A73E8",
+            penwidth="2.0",
+            weight="3",
+            tailport="e",
+            headport="w",
+        ) >> agent_engine
+        gemini_ent >> Edge(
+            label="ADK / A2A\n ",
+            style="dashed",
+            color="#1A73E8",
+            tailport="e",
+            headport="w",
+        ) >> agent_engine
+
+        # Col 7 -> Col 8 -> Col 9 (Production Runtime Identity, Config & Telemetry)
+        agent_engine >> Edge(
+            label="  Runs As",
+            style="dashed",
+            color="#EA4335",
+            tailport="e",
+            headport="w",
+        ) >> app_sa
+        agent_engine >> Edge(
+            label="Reads Config",
+            style="dashed",
+            color="#EA4335",
+            weight="3",
+            tailport="e",
+            headport="w",
+        ) >> secret_mgr
+        agent_engine >> Edge(
+            label="OTel Logs  ",
+            color="#E37400",
+            tailport="e",
+            headport="w",
+        ) >> gcs_otel
+        gcs_otel >> Edge(
+            label="External Table",
+            color="#E37400",
+            tailport="e",
+            headport="w",
+        ) >> bq_otel
+
+    return output_dir / "deployment_single_project.png"
+
+
+def generate_deployment_enterprise_cicd(output_dir: Path) -> Path:
+    """Render docs/diagrams/deployment_enterprise_cicd.png with Official GCP Icons."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_path = output_dir / "deployment_enterprise_cicd"
+
+    graph_attr = {
+        **COMMON_GRAPH_ATTR,
+        "splines": "polyline",
+        "nodesep": "0.58",
+        "ranksep": "1.02",
+        "pad": "0.45",
+    }
+
+    with Diagram(
+        "Google Cloud AI SRE Agent — 3-Project Enterprise Deployment Architecture (cicd/)",
+        filename=str(base_path),
+        outformat="png",
+        show=False,
+        direction="LR",
+        graph_attr=graph_attr,
+        node_attr=COMMON_NODE_ATTR,
+        edge_attr=COMMON_EDGE_ATTR,
+    ):
+        with Cluster(
+            "1. GitHub Repository & Mode-Aware CI/CD",
+            graph_attr=_cluster_attr("#F1F3F4", "#5F6368"),
+        ):
+            tf_iac = Terraform("Terraform IaC\ncicd/")
+            gh_config = Github(
+                "GitHub Repo Config\nVars, Secrets, staging +\nproduction Envs"
+            )
+            gh_actions = GithubActions(
+                "GitHub Actions\nTest → Staging →\nProduction"
+            )
+
+        with Cluster(
+            "2. Project 1: CI/CD Runner (cicd_runner_project_id)",
+            graph_attr={**_cluster_attr("#FCE8E6", "#EA4335"), "margin": "22"},
+        ):
+            wif = Iam("GitHub OIDC WIF\nattribute.repository ==\nowner/repo")
+            cicd_sa = Iam("cicd_runner_sa\n<name>-cb\n(Cross-Project Deploy)")
+            cloud_build = Build("Cloud Build &\nArtifact Registry")
+
+        with Cluster(
+            "3A. Project 2: Staging (staging_project_id) — Isolated Blast Radius",
+            graph_attr=_cluster_attr("#FEF7E0", "#FBBC04"),
+        ):
+            staging_engine = VertexAI("Vertex AI Agent Engine\n(Staging)")
+            staging_gcs = GCS("GCS Bucket\n(Staging OTel)")
+            staging_secrets = SecretManager("Secret Manager\n(Staging Config)")
+            staging_sa = Iam("app_sa (staging)\nRead-Only SRE")
+            staging_bq = BigQuery("BigQuery\n(Staging Views)")
+
+        with Cluster(
+            "3B. Project 3: Production (prod_project_id) — Isolated Blast Radius",
+            graph_attr=_cluster_attr("#E6F4EA", "#34A853"),
+        ):
+            with Cluster(
+                "Production Runtime & Telemetry",
+                graph_attr=_cluster_attr("#FFFFFF", "#34A853", "11"),
+            ):
+                prod_engine = VertexAI("Vertex AI Agent Engine\n(Production)")
+                prod_gcs = GCS("GCS Bucket\n(Prod OTel)")
+                prod_secrets = SecretManager("Secret Manager\n(Prod Config)")
+                prod_sa = Iam("app_sa (prod)\nRead-Only SRE")
+                prod_bq = BigQuery("BigQuery\n(Prod Views)")
+
+            with Cluster(
+                "Skills & Enterprise Registration",
+                graph_attr=_cluster_attr("#E4F7FB", "#12B5CB", "11"),
+            ):
+                agent_registry = ServiceCatalog("Agent Registry\n(Skill ZIPs)")
+                gemini_ent = AIHub("Gemini Enterprise\n(Manual ADK / A2A)")
+
+        # Col 1 -> Col 2 -> Col 3 (GitHub Repo & Mode-Aware CI/CD)
+        tf_iac >> Edge(
+            label="github.tf\nBootstrap",
+            color="#5F6368",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> gh_config
+        gh_config >> Edge(
+            label="STAGING + PROD\nVars & Secrets",
+            color="#5F6368",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> gh_actions
+
+        # Col 3 -> Col 4 -> Col 5 -> Col 6 (Project 1: CI/CD Runner)
+        gh_actions >> Edge(
+            label="OIDC JWT",
+            color="#EA4335",
+            penwidth="1.8",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> wif
+        wif >> Edge(
+            label="Impersonate\n(Keyless)",
+            color="#EA4335",
+            penwidth="1.8",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> cicd_sa
+        cicd_sa >> Edge(
+            label="Build & Push",
+            color="#12B5CB",
+            weight="6",
+            tailport="e",
+            headport="w",
+        ) >> cloud_build
+
+        # Cross-project Deployments (Staging -> Production Promotion, Zero Runtime Coupling)
+        cloud_build >> Edge(
+            label="1. Deploy Staging\n(staging Env)",
+            color="#E37400",
+            penwidth="2.0",
+            weight="4",
+            tailport="e",
+            headport="w",
+        ) >> staging_engine
+        cloud_build >> Edge(
+            label="2. Deploy Prod\n(After Staging Pass)",
+            color="#188038",
+            penwidth="2.0",
+            weight="4",
+            tailport="e",
+            headport="w",
+        ) >> prod_engine
+
+        # Skills & Manual Gemini Enterprise Registration into Production
+        cicd_sa >> Edge(
+            label="  Skill ZIPs",
+            color="#12B5CB",
+            weight="1",
+            tailport="e",
+            headport="w",
+        ) >> agent_registry
+        cicd_sa >> Edge(
+            label="  Manual Reg.",
+            style="dashed",
+            color="#12B5CB",
+            weight="1",
+            tailport="e",
+            headport="w",
+        ) >> gemini_ent
+
+        # Project 2: Staging Runtime Identity, Config & Telemetry
+        staging_engine >> Edge(
+            label="OTel Logs  ",
+            color="#E37400",
+            tailport="e",
+            headport="w",
+        ) >> staging_gcs
+        staging_engine >> Edge(
+            label="Reads Config",
+            style="dashed",
+            color="#EA4335",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> staging_secrets
+        staging_engine >> Edge(
+            label="  Runs As",
+            style="dashed",
+            color="#EA4335",
+            tailport="e",
+            headport="w",
+        ) >> staging_sa
+        staging_gcs >> Edge(
+            label="External Table",
+            color="#E37400",
+            tailport="e",
+            headport="w",
+        ) >> staging_bq
+
+        # Project 3: Production Runtime Identity, Config & Telemetry
+        prod_engine >> Edge(
+            label="OTel Logs  ",
+            color="#188038",
+            tailport="e",
+            headport="w",
+        ) >> prod_gcs
+        prod_engine >> Edge(
+            label="Reads Config",
+            style="dashed",
+            color="#EA4335",
+            weight="5",
+            tailport="e",
+            headport="w",
+        ) >> prod_secrets
+        prod_engine >> Edge(
+            label="  Runs As",
+            style="dashed",
+            color="#EA4335",
+            tailport="e",
+            headport="w",
+        ) >> prod_sa
+        prod_gcs >> Edge(
+            label="External Table",
+            color="#188038",
+            tailport="e",
+            headport="w",
+        ) >> prod_bq
+
+    return output_dir / "deployment_enterprise_cicd.png"
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser for diagram generation."""
     parser = argparse.ArgumentParser(
@@ -322,8 +707,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sys_png = generate_system_architecture(args.output_dir)
     orch_png = generate_multi_agent_orchestration(args.output_dir)
+    single_png = generate_deployment_single_project(args.output_dir)
+    enterprise_png = generate_deployment_enterprise_cicd(args.output_dir)
 
-    for path in (sys_png, orch_png):
+    for path in (sys_png, orch_png, single_png, enterprise_png):
         if not path.is_file() or path.stat().st_size == 0:
             sys.stderr.write(f"ERROR: Failed to generate diagram: {path}\n")
             return 1

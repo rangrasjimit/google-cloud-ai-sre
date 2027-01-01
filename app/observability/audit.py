@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Paired Intent vs. Outcome structured JSON audit tracker for AgentOps compliance."""
+"""Paired Intent vs. Outcome structured JSON audit tracker for SRE observability and auditability."""
 
 from __future__ import annotations
 

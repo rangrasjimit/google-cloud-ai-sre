@@ -75,3 +75,51 @@ variable "app_sa_roles" {
     "roles/cloudsupport.techSupportViewer",
   ]
 }
+
+variable "enable_github_cicd" {
+  type        = bool
+  description = "Opt-in flag enabling GitHub Actions OIDC Workload Identity Federation, the CI/CD runner service account and its 7 least-privilege roles, and the 3 CI/CD APIs. Disabled by default for zero-friction local/non-CI usage."
+  default     = false
+}
+
+variable "manage_github_actions_config" {
+  type        = bool
+  description = "Opt-in flag enabling Terraform-managed GitHub Actions Secrets, Variables, and the production Environment using GITHUB_TOKEN. Requires enable_github_cicd = true. Disabled by default so users can copy values from terraform output without supplying a GitHub PAT."
+  default     = false
+}
+
+variable "repository_owner" {
+  type        = string
+  description = "GitHub repository owner (username or organization) allowed to authenticate via Workload Identity Federation. Required when enable_github_cicd = true."
+  default     = ""
+
+  validation {
+    condition     = var.repository_owner == "" || can(regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$", var.repository_owner))
+    error_message = "repository_owner must be empty or a valid GitHub username/organization (alphanumeric, hyphens, or underscores; 1-39 characters; starting and ending with an alphanumeric character)."
+  }
+}
+
+variable "repository_name" {
+  type        = string
+  description = "GitHub repository name allowed to authenticate via Workload Identity Federation. Required when enable_github_cicd = true."
+  default     = ""
+
+  validation {
+    condition     = var.repository_name == "" || can(regex("^[A-Za-z0-9._-]{1,100}$", var.repository_name))
+    error_message = "repository_name must be empty or a valid GitHub repository name (alphanumeric, dots, hyphens, or underscores; 1-100 characters)."
+  }
+}
+
+variable "cicd_runner_sa_roles" {
+  type        = list(string)
+  description = "Least-privilege CI/CD runner roles assigned to cicd_runner_sa on var.project_id when enable_github_cicd = true."
+  default = [
+    "roles/aiplatform.user",
+    "roles/iam.serviceAccountUser",
+    "roles/storage.objectAdmin",
+    "roles/artifactregistry.writer",
+    "roles/cloudbuild.builds.builder",
+    "roles/agentregistry.editor",
+    "roles/discoveryengine.editor",
+  ]
+}

@@ -113,7 +113,7 @@ def test_response_quality_custom_metric_scores_clean_vs_leaky_responses() -> Non
 
 
 def test_offline_golden_eval_suite_passes_all_regression_thresholds(tmp_path: Path) -> None:
-    """Executing all 12 golden scenarios offline must pass every AgentOps regression threshold."""
+    """Executing all 12 golden scenarios offline must pass every quality and safety regression threshold."""
     report_file = tmp_path / "eval_report.json"
     report = run_offline_eval_suite(report_path=report_file)
 

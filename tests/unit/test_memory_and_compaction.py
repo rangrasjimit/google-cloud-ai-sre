@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests verifying AgentOps Category 2: History Compaction, Persistent Memory & Async Consolidation."""
+"""Unit tests verifying history compaction, persistent memory stores, and async memory consolidation."""
 
 from __future__ import annotations
 

@@ -26,3 +26,7 @@ output "runtime_config_secret_name" {
   description = "Secret Manager resource name for runtime agent configuration"
   value       = google_secret_manager_secret.sre_agent_runtime_config.name
 }
+
+# GitHub Actions CI/CD outputs (GCP_PROJECT_NUMBER, WIF_POOL_ID, WIF_PROVIDER_ID,
+# GCP_SERVICE_ACCOUNT, PROD_PROJECT_ID, APP_SERVICE_ACCOUNT_PROD,
+# LOGS_BUCKET_NAME_PROD, REGION, and github_actions_config) are defined in wif.tf.
