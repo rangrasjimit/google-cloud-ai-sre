@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests verifying AgentOps Category 1: Tool Docstrings, Naming, JSON Schemas & Guided Errors."""
+"""Unit tests verifying tool docstrings, descriptive naming, strict JSON schemas, and guided error contracts."""
 
 from __future__ import annotations
 

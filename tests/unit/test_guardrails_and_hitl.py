@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests verifying AgentOps Category 3: Security/Self-Eval Guardrails & Out-of-Band HITL."""
+"""Unit tests verifying security/self-evaluation guardrails and out-of-band HITL approval gates."""
 
 from __future__ import annotations
 

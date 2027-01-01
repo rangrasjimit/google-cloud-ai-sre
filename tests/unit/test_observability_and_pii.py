@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests verifying AgentOps Category 4 & #19: JSON Logs, AST Zero-Print, Intent/Outcome, Tracing, PII & Secrets."""
+"""Unit tests verifying structured JSON logs, AST zero-print, intent/outcome audit, tracing, PII redaction, and secret handling."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def test_structured_json_logging_emits_parseable_json_with_trace_fields() -> Non
 
 
 def test_ast_zero_bare_print_calls_across_entire_app_package() -> None:
-    """AgentOps #13: Zero bare print(...) calls are allowed anywhere under app/**/*.py."""
+    """Zero bare print(...) calls are allowed anywhere under app/**/*.py."""
     app_dir = REPO_ROOT / "app"
     py_files = sorted(app_dir.rglob("*.py"))
     assert py_files, "Expected Python modules under app/."
@@ -370,7 +370,7 @@ def test_secret_manager_provider_resolution_fallback_and_dynamic_redaction(
 
 
 def test_static_secret_scan_across_committed_repository_files() -> None:
-    """AgentOps #19: Zero hardcoded API keys, OAuth tokens, or private keys in repo deliverables."""
+    """Zero hardcoded API keys, OAuth tokens, or private keys in repo deliverables."""
     scan_roots = [
         REPO_ROOT / "app",
         REPO_ROOT / "skills",

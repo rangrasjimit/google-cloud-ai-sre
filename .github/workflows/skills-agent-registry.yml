@@ -68,18 +68,24 @@ jobs:
           path: dist/skills
           retention-days: 30
 
+      - name: Notice when live Agent Registry registration is skipped (WIF not bootstrapped)
+        if: ${{ github.event_name == 'push' && vars.GCP_PROJECT_NUMBER == '' }}
+        run: |
+          echo "::notice::Skipping live Agent Registry registration on push because vars.GCP_PROJECT_NUMBER is not configured yet. Packaged skill ZIP artifacts were verified and uploaded."
+
       - name: Authenticate to Google Cloud via Workload Identity Federation
-        if: ${{ inputs.dry_run != true }}
+        if: ${{ inputs.dry_run != true && (github.event_name != 'push' || vars.GCP_PROJECT_NUMBER != '') }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/${{ secrets.WIF_POOL_ID }}/providers/${{ secrets.WIF_PROVIDER_ID }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Google Cloud SDK (GA)
-        if: ${{ inputs.dry_run != true }}
+        if: ${{ inputs.dry_run != true && (github.event_name != 'push' || vars.GCP_PROJECT_NUMBER != '') }}
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Idempotently register skills in Google Cloud Agent Registry
+        if: ${{ inputs.dry_run == true || github.event_name != 'push' || vars.GCP_PROJECT_NUMBER != '' }}
         env:
           INPUT_PROJECT_ID: ${{ inputs.gcp_project_id }}
           VAR_PROD_PROJECT_ID: ${{ vars.PROD_PROJECT_ID }}

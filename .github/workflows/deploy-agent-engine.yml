@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       target_env:
-        description: 'Target deployment environment (staging deploys only staging; production deploys staging then production)'
+        description: 'Target deployment environment (staging requires STAGING_PROJECT_ID; production deploys staging first when configured, or directly to production in single-project mode)'
         required: true
         type: choice
         default: 'staging'
@@ -91,7 +91,7 @@ jobs:
   deploy-staging:
     name: Deploy to Vertex AI Agent Engine (Staging)
     needs: test-and-eval
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.GCP_PROJECT_NUMBER != '' && vars.STAGING_PROJECT_ID != ''
     runs-on: ubuntu-latest
     environment: staging
     permissions:
@@ -151,8 +151,8 @@ jobs:
 
   deploy-production:
     name: Deploy to Vertex AI Agent Engine (Production)
-    needs: deploy-staging
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target_env == 'production')
+    needs: [test-and-eval, deploy-staging]
+    if: always() && needs.test-and-eval.result == 'success' && (needs.deploy-staging.result == 'success' || needs.deploy-staging.result == 'skipped') && vars.GCP_PROJECT_NUMBER != '' && vars.PROD_PROJECT_ID != '' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target_env == 'production'))
     runs-on: ubuntu-latest
     environment: production
     permissions:
